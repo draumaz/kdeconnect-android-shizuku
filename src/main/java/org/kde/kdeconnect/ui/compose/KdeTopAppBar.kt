@@ -24,7 +24,7 @@ import org.kde.kdeconnect_tp.R
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun KdeTopAppBar(
-    title: String = stringResource(R.string.kde_connect),
+    title: String = stringResource(R.string.shizuku_app_name),
     subTitle: String? = null,
     navIcon: ImageVector = Icons.AutoMirrored.Filled.ArrowBack,
     navIconDescription: String = "",
