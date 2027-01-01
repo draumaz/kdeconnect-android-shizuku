@@ -30,6 +30,10 @@ import java.util.Date
 import java.util.Locale
 
 class ClipboardListener {
+    enum class ShizukuPermissionResult {
+        Requested, AlreadyGranted, Unavailable, Blocked
+    }
+
     enum class ClipboardContentType {
         Text,
         Password,
@@ -213,23 +217,34 @@ class ClipboardListener {
             startReadLogsListener()
         }
 
-        if (!binderReceived) {
-            Log.d(TAG, "Shizuku binder not received yet")
-            return
+        // Only automatic prompts are limited to once per binder connection.
+        if (shizukuAvailable && mainWindowFocused && !shizukuPermissionRequested) {
+            requestShizukuPermission(fromSettings = false)
         }
+    }
 
-        // The binder may arrive before the activity, or while it is already focused.
-        // Keep the flag set on denial so regaining focus cannot reopen the dialog.
-        if (!shizukuAvailable || !mainWindowFocused || shizukuPermissionRequested) return
+    fun requestShizukuPermissionFromSettings(): ShizukuPermissionResult {
+        if (!shizukuBinderReceived || !isShizukuAvailable()) return ShizukuPermissionResult.Unavailable
+        if (isShizukuAvailableAndAuthorized()) {
+            ensureClipboardMonitor()
+            return ShizukuPermissionResult.AlreadyGranted
+        }
+        return requestShizukuPermission(fromSettings = true)
+    }
 
-        try {
-            if (Shizuku.shouldShowRequestPermissionRationale()) return
+    private fun requestShizukuPermission(fromSettings: Boolean): ShizukuPermissionResult {
+        return try {
+            val blocked = Shizuku.shouldShowRequestPermissionRationale()
+            if (blocked && !fromSettings) return ShizukuPermissionResult.Blocked
+
+            // Keep this set on denial so returning from Shizuku cannot reopen the dialog.
             shizukuPermissionRequested = true
             Log.d(TAG, "Requesting Shizuku permission")
             Shizuku.requestPermission(SHIZUKU_PERMISSION_REQUEST_CODE)
+            if (blocked) ShizukuPermissionResult.Blocked else ShizukuPermissionResult.Requested
         } catch (t: RuntimeException) {
-            shizukuPermissionRequested = false
             Log.w(TAG, "Shizuku.requestPermission failed", t)
+            ShizukuPermissionResult.Unavailable
         }
     }
 
