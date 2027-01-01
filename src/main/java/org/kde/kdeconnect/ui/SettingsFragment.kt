@@ -42,6 +42,8 @@ import org.kde.kdeconnect.helpers.CreateFileResultContract
 import org.kde.kdeconnect.helpers.DeviceHelper
 import org.kde.kdeconnect.helpers.DeviceHelper.getDeviceName
 import org.kde.kdeconnect.helpers.NotificationHelper
+import org.kde.kdeconnect.plugins.clipboard.ClipboardListener
+import org.kde.kdeconnect.plugins.clipboard.ClipboardListener.ShizukuPermissionResult
 import org.kde.kdeconnect.ui.ThemeUtil.applyTheme
 import org.kde.kdeconnect_tp.BuildConfig
 import org.kde.kdeconnect_tp.R
@@ -63,6 +65,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
             deviceNamePref(context),
             themePref(context),
             persistentNotificationPref(context),
+            shizukuPermissionPref(context),
             trustedNetworkPref(context),
             devicesByIpPref(context),
             bluetoothSupportPref(context),
@@ -136,6 +139,23 @@ class SettingsFragment : PreferenceFragmentCompat() {
             if (new is String) {
                 applyTheme(new)
             }
+            true
+        }
+    }
+
+    private fun shizukuPermissionPref(context: Context) = Preference(context).apply {
+        isPersistent = false
+        setTitle(R.string.shizuku_permission)
+        setSummary(R.string.shizuku_permission_summary)
+        setOnPreferenceClickListener {
+            val result = ClipboardListener.instance(context).requestShizukuPermissionFromSettings()
+            val message = when (result) {
+                ShizukuPermissionResult.Requested -> return@setOnPreferenceClickListener true
+                ShizukuPermissionResult.AlreadyGranted -> R.string.shizuku_permission_granted
+                ShizukuPermissionResult.Unavailable -> R.string.shizuku_unavailable
+                ShizukuPermissionResult.Blocked -> R.string.shizuku_permission_blocked
+            }
+            Snackbar.make(requireView(), message, Snackbar.LENGTH_LONG).show()
             true
         }
     }
