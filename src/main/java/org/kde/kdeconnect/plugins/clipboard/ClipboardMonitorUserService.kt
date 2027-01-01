@@ -7,7 +7,6 @@ import android.os.SystemClock
 import android.util.Log
 import org.kde.kdeconnect_tp.BuildConfig
 import java.io.BufferedReader
-import java.io.File
 import java.io.IOException
 import java.io.InputStreamReader
 import java.text.SimpleDateFormat
@@ -150,7 +149,9 @@ class ClipboardMonitorUserService @JvmOverloads constructor(
             // The URI is data on stdin, never part of a command.
             rootHelper.shellCommand(
                 "IFS= read -r uri && exec /system/bin/content read --uri \"\$uri\"")
-        }.redirectError(File("/dev/null")).start()
+        }.start()
+        // Keep diagnostics out of the image stream on all supported API levels.
+        child.errorStream.close()
         if (rootHelper != null) child.outputStream.bufferedWriter().use { it.write("$value\n") }
         val (readEnd, writeEnd) = ParcelFileDescriptor.createPipe()
         thread(name = "clipboard-image", isDaemon = true) {
