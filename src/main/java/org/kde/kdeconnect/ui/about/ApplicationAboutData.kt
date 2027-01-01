@@ -13,7 +13,7 @@ import org.kde.kdeconnect_tp.R
 * Add authors and credits here
  */
 val applicationAboutData = AboutData(
-        name = R.string.kde_connect,
+        name = R.string.shizuku_app_name,
         icon = R.drawable.icon,
         versionName = BuildConfig.VERSION_NAME,
         bugURL = "https://bugs.kde.org/enter_bug.cgi?product=kdeconnect&amp;component=android-application",
