@@ -137,10 +137,16 @@ class ClipboardMonitorUserService @JvmOverloads constructor(
         rootHelper?.close()
     }
 
-    // Only the shell package received the clipboard URI grant. Stream directly
-    // through a pipe so no privileged files are left in shared temporary storage.
-    private fun openImage(uri: Uri): ParcelFileDescriptor {
+    private fun openImage(uri: Uri): ParcelFileDescriptor? {
         require(uri.scheme == "content" && !uri.authority.isNullOrBlank())
+        // The app can open its own cached images. Let the listener distinguish
+        // an echo from a deliberate re-copy without starting a shell reader.
+        if (uri.authority == "${BuildConfig.APPLICATION_ID}.fileprovider" && uri.pathSegments.firstOrNull() == "clipboard") {
+            return null
+        }
+
+        // For other providers only the shell received the URI grant. Stream
+        // through a pipe without leaving files in shared temporary storage.
         val value = uri.toString()
         require('\n' !in value && '\r' !in value && '\u0000' !in value)
         val child = if (rootHelper == null) {
