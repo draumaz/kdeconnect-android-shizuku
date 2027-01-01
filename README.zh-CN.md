@@ -2,9 +2,11 @@
 
 [English](README.md) · 简体中文
 
-本项目是 KDE Connect Android 1.37.0 的非官方分支，基于 KDE 上游提交 `4de397e2` 和 Shoukaku39 的 Shizuku 剪贴板补丁。
+本项目是 [KDE Connect Android 1.37.8](https://invent.kde.org/network/kdeconnect-android/-/tree/v1.37.8) 的非官方分支，基于 KDE 上游提交 `68aa8b7c` 和 Shoukaku39 的 Shizuku 剪贴板补丁。最低支持 Android 7.0。
 
 ## 安装与授权
+
+KDE [1.37.8 版本](fastlane/metadata/android/en-US/changelogs/13708.txt) 新增了纯黑主题，并修复了远程文件系统访问问题。已安装本分支 1.37.0 的用户可以用相同密钥签名的 1.37.8 APK 覆盖安装，保留已配对的设备和设置。
 
 应用名称为 **KDE Connect (Shizuku)**，包名为 `org.kde.kdeconnect_tp.shizuku`。它可以和官方版本或使用旧包名的版本同时安装。首次使用新包名的版本时，需要重新配对设备并授予权限。
 
@@ -22,7 +24,7 @@
 
 ## 构建
 
-安装 JDK 21 和 Android SDK 37 后运行以下命令。
+安装 JDK 25 和 Android SDK 37 后运行以下命令。
 
 ```sh
 ./gradlew --no-daemon --console=plain assembleDebug assembleRelease lintDebug testDebugUnitTest

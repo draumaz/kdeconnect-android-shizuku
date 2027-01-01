@@ -2,8 +2,9 @@
 
 [简体中文](README.zh-CN.md)
 
-This unofficial fork is based on KDE Connect Android 1.37.0, including upstream
-master commit `4de397e2`, and builds on Shoukaku39's earlier Shizuku clipboard work.
+This unofficial fork builds on [KDE Connect Android 1.37.8](https://invent.kde.org/network/kdeconnect-android/-/tree/v1.37.8)
+(`68aa8b7c`) and Shoukaku39's earlier Shizuku clipboard work. It requires Android
+7.0 or later.
 
 ## What this fork adds to upstream
 
@@ -47,20 +48,18 @@ Shizuku user service and AIDL callbacks for privileged clipboard reads. The
 privileged service streams image clips to the app as file descriptors, so
 background image sync does not depend on the app holding clipboard focus.
 
-## 1.36.0 release
-
-Upstream master `3c2706a1` is merged while preserving the Shizuku clipboard service
-and READ_LOGS fallback. This includes the 1.36.0 release, connection and pairing
-fixes, file-transfer and remote-input improvements, Kotlin migrations, and updated
-build dependencies. The 1.36.0 APK uses the same signing key as 1.35.14 and can
-update that release in place.
-
 ## Downloads
+
+KDE's [1.37.8 release](fastlane/metadata/android/en-US/changelogs/13708.txt)
+adds a black theme and fixes remote filesystem access. To upgrade from this
+fork's 1.37.0 build, install the 1.37.8 APK signed with the same key over the
+existing app. This keeps your paired devices and settings.
 
 Starting with 1.37.0 this fork uses its own application ID,
 `org.kde.kdeconnect_tp.shizuku`, so Google Play won't offer official KDE Connect
 updates for it. It installs alongside the official app or older fork releases.
-Pair devices again and grant permissions to the new installation.
+When moving from the old application ID, pair your devices again and grant
+permissions to the new installation.
 
 ### Earlier releases
 
@@ -71,7 +70,7 @@ Earlier builds are also available on [Codeberg](https://codeberg.org/steadying/k
 
 ## Build
 
-With JDK 21 and Android SDK 37 installed, run:
+With JDK 25 and Android SDK 37 installed, run the following command.
 
 ```sh
 ./gradlew --no-daemon --console=plain assembleDebug assembleRelease lintDebug testDebugUnitTest

@@ -24,7 +24,8 @@ internal class ClipboardAccessNotifications(
     }
 
     fun setEnabled(enabled: Boolean) {
-        run(SETTINGS + listOf("put", "secure", KEY, if (enabled) "1" else "0"))
+        // Android can ignore a write, so verify the setting by reading it back.
+        val _ = run(SETTINGS + listOf("put", "secure", KEY, if (enabled) "1" else "0"))
         check(isEnabled() == enabled) { "Android did not apply the clipboard access notification setting" }
     }
 

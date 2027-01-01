@@ -2,6 +2,8 @@
 
 These changes were reviewed against the 1.37.0 Shizuku branch. The two forks
 modify the same clipboard service, so their commits were integrated selectively.
+Since the KDE 1.37.8 merge, GitHub Actions uses JDK 25 to match the
+[upstream Gradle daemon](gradle/gradle-daemon-jvm.properties).
 
 ## [Genxster1998](https://github.com/Genxster1998/kdeconnect-android-shizuku)
 
@@ -11,7 +13,7 @@ modify the same clipboard service, so their commits were integrated selectively.
 | [`b984e0c3`](https://github.com/Genxster1998/kdeconnect-android-shizuku/commit/b984e0c35678403d5cf486ba9f55649350b88f99) | Adapted | CI signing uses optional GitHub secrets. Kept the existing development keystore for compatibility with local debug builds. |
 | [`beedcc7d`](https://github.com/Genxster1998/kdeconnect-android-shizuku/commit/beedcc7d22db79400726e064baf34c64e163d7a1) | Already included | The upstream side of this merge is our base, `462df8d2`. Used its resolved Android 1.37.0 image code. |
 | [`ff841a72`](https://github.com/Genxster1998/kdeconnect-android-shizuku/commit/ff841a727f2a84ae44a670bab23233b11deae919) | Included | Upload unit test reports even when tests fail. |
-| [`afccb0bc`](https://github.com/Genxster1998/kdeconnect-android-shizuku/commit/afccb0bc5bc4bfa8e54ecd6bd481aec54522b4d9) | Included | Use JDK 21 for GitHub Actions builds and tests. |
+| [`afccb0bc`](https://github.com/Genxster1998/kdeconnect-android-shizuku/commit/afccb0bc5bc4bfa8e54ecd6bd481aec54522b4d9) | Superseded | Used JDK 21 for GitHub Actions builds and tests on 1.37.0. |
 
 ## [fantasy467](https://github.com/fantasy467/kdeconnect-android-shizuku)
 
