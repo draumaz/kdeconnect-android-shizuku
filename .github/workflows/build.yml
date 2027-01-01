@@ -1,0 +1,106 @@
+# Adapted from Genxster1998 and fantasy467. See community_patches.md.
+name: Android build
+
+on:
+  push:
+    branches: [silent-edition, community-patches]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Install Android SDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;37.0.0'
+
+      - name: Test and build release
+        run: ./gradlew --no-daemon --console=plain testDebugUnitTest assembleRelease
+
+      - name: Upload unit test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: build/reports/tests/
+          if-no-files-found: warn
+
+      - name: Collect unsigned APK
+        run: |
+          mkdir dist
+          cp build/outputs/apk/release/kdeconnect-android-release-unsigned.apk dist/kdeconnect-shizuku-unsigned.apk
+
+      - name: Sign trusted builds when a keystore is configured
+        id: sign
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/silent-edition' || startsWith(github.ref, 'refs/tags/v'))
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [[ -z "$KEYSTORE_BASE64" ]]; then
+            echo "No release key configured. Uploading the unsigned APK." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          : "${KEYSTORE_PASSWORD:?}" "${KEY_ALIAS:?}" "${KEY_PASSWORD:?}"
+          umask 077
+          key="$(mktemp "$RUNNER_TEMP/keystore.XXXXXXXX")"
+          trap 'rm -- "$key"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$key"
+          tools="$ANDROID_HOME/build-tools/37.0.0"
+          apk=dist/kdeconnect-shizuku-release.apk
+          "$tools/zipalign" -c -P 16 4 dist/kdeconnect-shizuku-unsigned.apk
+          "$tools/apksigner" sign --ks "$key" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD \
+            --out "$apk" dist/kdeconnect-shizuku-unsigned.apk
+          "$tools/apksigner" verify --print-certs "$apk"
+          rm dist/kdeconnect-shizuku-unsigned.apk
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: kdeconnect-shizuku
+          path: dist/*.apk
+          if-no-files-found: error
+
+  draft-release:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.build.outputs.signed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: kdeconnect-shizuku
+      - name: Prepare signed release for review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" kdeconnect-shizuku-release.apk \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes
