@@ -6,6 +6,7 @@ import android.content.ClipDescription
 import android.content.Context
 import android.net.Uri
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.os.PersistableBundle
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -212,6 +213,19 @@ class ClipboardPluginTest {
         Assert.assertEquals(ShellClip(uri.toString(), true, "image/png"), ShellClipboardReader.snapshot(clip))
         val local = ClipData("image", arrayOf("image/png"), ClipData.Item(Uri.parse("file:///local.png")))
         Assert.assertNull(ShellClipboardReader.snapshot(local))
+    }
+
+    @Test
+    fun changingSensitivityOnTheSameImageUpdatesTheClipboard() {
+        val image = File(context.cacheDir, "recopied.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val uri = Uri.parse("content://test.clip/recopied.png")
+        for (sensitive in listOf(true, false, true)) {
+            val source = ParcelFileDescriptor.open(image, ParcelFileDescriptor.MODE_READ_ONLY)
+            clipboardListener.onPrivilegedClipboardFile(uri, "image/png", image.name, image.length(), sensitive, source)
+            shadowOf(Looper.getMainLooper()).idle()
+            val expected = if (sensitive) ClipboardListener.ClipboardContentType.Password else ClipboardListener.ClipboardContentType.File
+            Assert.assertEquals(expected, clipboardListener.currentContentType)
+        }
     }
 
     @Test

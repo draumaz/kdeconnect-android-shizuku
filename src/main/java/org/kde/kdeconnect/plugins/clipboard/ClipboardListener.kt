@@ -404,6 +404,11 @@ class ClipboardListener {
         }
     }
 
+    // A provider can reuse an image URI when the user changes its sensitivity.
+    // Treating that as an echo could leave a private clip eligible for reconnect.
+    private fun isCurrentImage(uri: Uri, isSensitive: Boolean): Boolean =
+        uri.toString() == currentSourceUri && isSensitive == (currentContentType == ClipboardContentType.Password)
+
     fun onClipboardChanged() {
         try {
             val clip = cm.primaryClip ?: return
@@ -412,10 +417,8 @@ class ClipboardListener {
             val item = clip.getItemAt(0)
             val uri = item.uri
 
-            // Suppress the callback caused by our own setText()/setFile() calls.
-            if (uri != null && uri.toString() == currentSourceUri) return
-
             val contentType = detectContentType(clip)
+            if (uri != null && isCurrentImage(uri, contentType == ClipboardContentType.Password)) return
 
             val imageType = uri?.takeIf { it.scheme == ContentResolver.SCHEME_CONTENT }
                 ?.let { resolveMimeType(clip, it) }
@@ -514,8 +517,7 @@ class ClipboardListener {
         source: ParcelFileDescriptor?,
     ) {
         mainHandler.post {
-            val sourceKey = uri.toString()
-            if (sourceKey == currentSourceUri || uri.scheme != ContentResolver.SCHEME_CONTENT) {
+            if (uri.scheme != ContentResolver.SCHEME_CONTENT || isCurrentImage(uri, isSensitive)) {
                 source?.close()
                 return@post
             }
