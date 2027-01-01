@@ -6,6 +6,7 @@
 package org.kde.kdeconnect.ui
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -14,9 +15,12 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.UserManager
+import android.provider.Settings
 import android.text.InputFilter
 import android.text.InputFilter.LengthFilter
 import android.text.Spanned
+import android.util.Log
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -25,6 +29,9 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.preference.EditTextPreference
 import androidx.preference.ListPreference
 import androidx.preference.Preference
@@ -34,7 +41,9 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.kde.kdeconnect.BackgroundService
 import org.kde.kdeconnect.extensions.setupBottomPadding
 import org.kde.kdeconnect.helpers.CreateFileParams
@@ -44,6 +53,7 @@ import org.kde.kdeconnect.helpers.DeviceHelper.getDeviceName
 import org.kde.kdeconnect.helpers.NotificationHelper
 import org.kde.kdeconnect.plugins.clipboard.ClipboardListener
 import org.kde.kdeconnect.plugins.clipboard.ClipboardListener.ShizukuPermissionResult
+import org.kde.kdeconnect.plugins.clipboard.IClipboardMonitorService
 import org.kde.kdeconnect.ui.ThemeUtil.applyTheme
 import org.kde.kdeconnect_tp.BuildConfig
 import org.kde.kdeconnect_tp.R
@@ -61,11 +71,13 @@ class SettingsFragment : PreferenceFragmentCompat() {
         val context = preferenceManager.context
         val screen = preferenceManager.createPreferenceScreen(context)
 
-        listOf(
+        listOfNotNull(
             deviceNamePref(context),
             themePref(context),
             persistentNotificationPref(context),
             shizukuPermissionPref(context),
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) clipboardToastPref(context) else null,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) clipboardPrivacyPref(context) else null,
             trustedNetworkPref(context),
             devicesByIpPref(context),
             bluetoothSupportPref(context),
@@ -79,11 +91,28 @@ class SettingsFragment : PreferenceFragmentCompat() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         listView.setupBottomPadding()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val users = requireContext().getSystemService(UserManager::class.java)
+            viewLifecycleOwner.lifecycleScope.launch {
+                viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    // The shell command targets the foreground user. Keep profiles in Android's own UI.
+                    if (users.isUserForeground && !users.isManagedProfile) {
+                        ClipboardListener.instance(requireContext()).shizukuService.collectLatest {
+                            updateClipboardToasts(it)
+                        }
+                    } else {
+                        updateClipboardToasts(null)
+                    }
+                }
+            }
+        }
     }
 
     override fun onDestroyView() {
         bluetoothPermissionsDialog?.dismiss()
         bluetoothPermissionsDialog = null
+        clipboardToastDialog?.dismiss()
+        clipboardToastDialog = null
         super.onDestroyView()
     }
 
@@ -157,6 +186,87 @@ class SettingsFragment : PreferenceFragmentCompat() {
             }
             Snackbar.make(requireView(), message, Snackbar.LENGTH_LONG).show()
             true
+        }
+    }
+
+    private lateinit var hideClipboardToasts: SwitchPreference
+    private lateinit var clipboardPrivacy: Preference
+    private var clipboardToastDialog: AlertDialog? = null
+
+    private fun clipboardToastPref(context: Context) = SwitchPreference(context).apply {
+        hideClipboardToasts = this
+        isPersistent = false
+        isVisible = false
+        setTitle(R.string.hide_clipboard_toasts)
+        setSummary(R.string.hide_clipboard_toasts_summary)
+        setOnPreferenceChangeListener { _, hide ->
+            if (hide == true) {
+                clipboardToastDialog = MaterialAlertDialogBuilder(requireContext())
+                    .setTitle(R.string.hide_clipboard_toasts_confirm_title)
+                    .setMessage(R.string.hide_clipboard_toasts_confirm_message)
+                    .setPositiveButton(R.string.hide_clipboard_toasts_confirm) { _, _ -> setClipboardToasts(enabled = false) }
+                    .setNegativeButton(R.string.cancel, null)
+                    .setOnDismissListener { clipboardToastDialog = null }
+                    .show()
+            } else {
+                setClipboardToasts(enabled = true)
+            }
+            // Reflect Android's verified state, including changes made outside this app.
+            false
+        }
+    }
+
+    private fun clipboardPrivacyPref(context: Context) = Preference(context).apply {
+        clipboardPrivacy = this
+        isPersistent = false
+        setTitle(R.string.hide_clipboard_toasts)
+        setSummary(R.string.clipboard_toasts_open_privacy)
+        setOnPreferenceClickListener {
+            // The direct Privacy controls screen isn't available on all Android builds.
+            for (action in listOf("android.settings.PRIVACY_CONTROLS", Settings.ACTION_PRIVACY_SETTINGS, Settings.ACTION_SETTINGS)) {
+                try {
+                    startActivity(Intent(action))
+                    return@setOnPreferenceClickListener true
+                } catch (_: ActivityNotFoundException) {
+                    // Try the broader settings screen.
+                } catch (_: SecurityException) {
+                    // Some manufacturers restrict direct access to a settings page.
+                }
+            }
+            Snackbar.make(requireView(), R.string.clipboard_toasts_failed, Snackbar.LENGTH_LONG).show()
+            true
+        }
+    }
+
+    private fun setClipboardToasts(enabled: Boolean) {
+        val service = ClipboardListener.instance(requireContext()).shizukuService.value
+        viewLifecycleOwner.lifecycleScope.launch { updateClipboardToasts(service, enabled) }
+    }
+
+    private suspend fun updateClipboardToasts(service: IClipboardMonitorService?, enabled: Boolean? = null) {
+        hideClipboardToasts.isEnabled = false
+        val actual = withContext(Dispatchers.IO) {
+            try {
+                when {
+                    service == null -> null
+                    enabled == null -> service.areClipboardAccessNotificationsEnabled()
+                    else -> {
+                        // The service reads back the setting and throws if it didn't take effect.
+                        service.setClipboardAccessNotificationsEnabled(enabled)
+                        enabled
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w("SettingsFragment", "Cannot access Android clipboard settings", e)
+                null
+            }
+        }
+        if (actual != null) hideClipboardToasts.isChecked = !actual else clipboardToastDialog?.dismiss()
+        hideClipboardToasts.isEnabled = actual != null
+        hideClipboardToasts.isVisible = actual != null
+        clipboardPrivacy.isVisible = actual == null
+        if (enabled != null && actual != enabled) {
+            Snackbar.make(requireView(), R.string.clipboard_toasts_failed, Snackbar.LENGTH_LONG).show()
         }
     }
 

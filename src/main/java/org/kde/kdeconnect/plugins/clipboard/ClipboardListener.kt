@@ -27,6 +27,8 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.getSystemService
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.kde.kdeconnect_tp.BuildConfig
 import rikka.shizuku.Shizuku
 import java.io.BufferedReader
@@ -108,8 +110,8 @@ class ClipboardListener {
     private var mainWindowFocused = false
     private var shizukuPermissionRequested = false
 
-    @Volatile
-    private var shizukuService: IClipboardMonitorService? = null
+    private val monitorService = MutableStateFlow<IClipboardMonitorService?>(null)
+    internal val shizukuService = monitorService.asStateFlow()
 
     @Volatile
     private var readLogsWorker: Thread? = null
@@ -163,19 +165,19 @@ class ClipboardListener {
 
             try {
                 val remote = IClipboardMonitorService.Stub.asInterface(service)
-                shizukuService = remote
                 remote?.start(privilegedCallback)
+                monitorService.value = remote
                 Log.d(TAG, "Requested remote clipboard monitor start")
                 stopReadLogsListener()
             } catch (t: Throwable) {
                 Log.w(TAG, "Failed starting Shizuku clipboard monitor", t)
-                shizukuService = null
+                monitorService.value = null
             }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             Log.d(TAG, "Shizuku user service disconnected: $name")
-            shizukuService = null
+            monitorService.value = null
             shizukuBindingInFlight = false
             ensureClipboardMonitor()
         }
@@ -199,7 +201,7 @@ class ClipboardListener {
                 shizukuBinderReceived = false
                 shizukuPermissionRequested = false
                 shizukuBindingInFlight = false
-                shizukuService = null
+                monitorService.value = null
                 ensureClipboardMonitor()
             }
             Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
@@ -381,14 +383,14 @@ class ClipboardListener {
             ComponentName(context, ClipboardMonitorUserService::class.java)
         )
             .daemon(false)
-            .tag("clipboard_monitor_v8")
-            .processNameSuffix("clipboard_monitor_v8")
-            .version(8)
+            .tag("clipboard_monitor_v9")
+            .processNameSuffix("clipboard_monitor_v9")
+            .version(9)
             .debuggable(BuildConfig.DEBUG)
     }
 
     private fun startShizukuClipboardMonitor() {
-        if (shizukuService != null || shizukuBindingInFlight) {
+        if (monitorService.value != null || shizukuBindingInFlight) {
             Log.d(TAG, "Shizuku clipboard monitor already started/binding")
             return
         }

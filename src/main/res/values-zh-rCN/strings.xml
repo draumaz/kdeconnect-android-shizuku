@@ -345,6 +345,13 @@
   <string name="settings_export_logs_text">生成一个包含程序执行信息的文件，有助于排查故障。</string>
   <string name="settings_more_settings_title">更多设置</string>
   <string name="settings_more_settings_text">每个设备的独立设置可以在设备页内的“插件设置”下找到。</string>
+  <string name="hide_clipboard_toasts">隐藏剪贴板访问提示</string>
+  <string name="hide_clipboard_toasts_summary">隐藏 Shizuku 同步时“Shell 已从剪贴板粘贴”的提示。此设置会影响所有应用。</string>
+  <string name="hide_clipboard_toasts_confirm_title">要隐藏所有应用的剪贴板访问提示吗？</string>
+  <string name="hide_clipboard_toasts_confirm_message">Android 的“显示剪贴板访问提示”设置适用于当前用户的所有应用。其他应用读取剪贴板时，您也将看不到提示。\n\n即使停止 Shizuku 或卸载 KDE Connect，此设置仍然有效。要恢复提示，请关闭此开关，或在 Android 隐私设置中开启“显示剪贴板访问提示”。</string>
+  <string name="hide_clipboard_toasts_confirm">为所有应用隐藏</string>
+  <string name="clipboard_toasts_open_privacy">打开 Android 隐私设置，关闭“显示剪贴板访问提示”即可隐藏所有应用的提示。</string>
+  <string name="clipboard_toasts_failed">无法更改剪贴板访问提示。请检查 Android 隐私设置。</string>
   <string name="setting_persistent_notification">启用常驻通知栏</string>
   <string name="setting_persistent_notification_oreo">持久通知</string>
   <string name="setting_persistent_notification_description">点击在通知设置中启用/禁用</string>

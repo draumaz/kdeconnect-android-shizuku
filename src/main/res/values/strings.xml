@@ -474,6 +474,13 @@ SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted
     <string name="shizuku_permission_granted">Shizuku permission is already granted.</string>
     <string name="shizuku_unavailable">Start Shizuku, then try again.</string>
     <string name="shizuku_permission_blocked">If no prompt appears, allow KDE Connect in Shizuku’s authorized apps.</string>
+    <string name="hide_clipboard_toasts">Hide clipboard access messages</string>
+    <string name="hide_clipboard_toasts_summary">Hides “Shell pasted from your clipboard” during Shizuku sync. Affects all apps.</string>
+    <string name="hide_clipboard_toasts_confirm_title">Hide clipboard access messages for all apps?</string>
+    <string name="hide_clipboard_toasts_confirm_message">Android’s “Show clipboard access” setting applies to every app in this profile. You won’t see when other apps read your clipboard.\n\nThis stays in effect even if you stop Shizuku or uninstall KDE Connect. To restore messages, turn off this switch or turn on “Show clipboard access” in Android’s privacy settings.</string>
+    <string name="hide_clipboard_toasts_confirm">Hide for all apps</string>
+    <string name="clipboard_toasts_open_privacy">Open Android’s privacy settings and turn off “Show clipboard access” to hide these messages for all apps.</string>
+    <string name="clipboard_toasts_failed">Couldn’t change clipboard access messages. Check Android’s privacy settings.</string>
     <string name="setting_persistent_notification">Show persistent notification</string>
     <string name="setting_persistent_notification_oreo">Persistent notification</string>
     <string name="setting_persistent_notification_description">Tap to enable/disable in Notification settings</string>

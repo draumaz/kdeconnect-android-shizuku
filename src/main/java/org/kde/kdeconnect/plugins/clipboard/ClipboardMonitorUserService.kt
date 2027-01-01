@@ -19,6 +19,11 @@ class ClipboardMonitorUserService @JvmOverloads constructor(
 ) : IClipboardMonitorService.Stub() {
 
     private val rootHelper = if (android.os.Process.myUid() == 0) RootClipboardHelper(context) else null
+    private val accessNotifications = ClipboardAccessNotifications()
+
+    override fun areClipboardAccessNotificationsEnabled(): Boolean = accessNotifications.isEnabled()
+
+    override fun setClipboardAccessNotificationsEnabled(enabled: Boolean) = accessNotifications.setEnabled(enabled)
 
     @Volatile
     private var callback: IClipboardMonitorCallback? = null

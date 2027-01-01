@@ -30,6 +30,14 @@ prompts. Grant Shizuku access when asked. To retry, open **Settings → Request
 Shizuku permission**. If Shizuku has blocked prompts, allow the app in its
 authorized apps list. Enable the clipboard plugin on both paired devices.
 
+On Android 12 and later, open **Settings → Hide clipboard access messages**
+to silence “Shell pasted from your clipboard” during sync. Android's **Show
+clipboard access** setting affects **all apps in this profile**. With Shizuku
+connected, confirm **Hide for all apps** to change it. Otherwise the row opens
+Android's privacy settings. The change survives uninstalling KDE Connect.
+To restore messages, turn off the switch in KDE Connect or turn on **Show
+clipboard access** in Android's privacy settings.
+
 The normal KDE Connect features are retained. The existing READ_LOGS clipboard
 path remains available as a fallback when Shizuku is unavailable or unauthorized;
 the app does not need READ_LOGS permission when the Shizuku service is used.
