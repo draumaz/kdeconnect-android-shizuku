@@ -29,18 +29,30 @@ internal class RootClipboardHelper(private val context: Context?) : Closeable {
         }
     }
 
+    // The AOSP su binary expects an executable, whereas Magisk accepts -c.
+    private var aospSu = false
+
+    fun shellCommand(command: String): ProcessBuilder {
+        val uid = ShellClipboardReader.SHELL_UID.toString()
+        return if (aospSu) ProcessBuilder("su", uid, "/system/bin/sh", "-c", command)
+        else ProcessBuilder("su", uid, "-c", command)
+    }
+
     private fun start() {
         check(Process.myUid() == 0)
         val path = apkPath()
         require(path.startsWith("/") && path.endsWith(".apk") && '\'' !in path)
         val command = "CLASSPATH='$path' exec /system/bin/app_process /system/bin ${ShellClipboardReader::class.java.name}"
-        val child = ProcessBuilder("su", ShellClipboardReader.SHELL_UID.toString(), "-c", command).start()
-        process = child
-        reader = child.inputStream.bufferedReader()
-        writer = child.outputStream.bufferedWriter()
-        if (reader.readLine() != "READY uid=${ShellClipboardReader.SHELL_UID}") {
-            throw IOException("Shell clipboard helper did not start as shell")
+        for (aosp in listOf(false, true)) {
+            aospSu = aosp
+            val child = shellCommand(command).start()
+            process = child
+            reader = child.inputStream.bufferedReader()
+            writer = child.outputStream.bufferedWriter()
+            if (reader.readLine() == "READY uid=${ShellClipboardReader.SHELL_UID}") return
+            close()
         }
+        throw IOException("Shell clipboard helper did not start as shell")
     }
 
     fun read(): ShellClip? {

@@ -24,7 +24,6 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.util.Log
-import android.webkit.MimeTypeMap
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.getSystemService
@@ -33,9 +32,7 @@ import rikka.shizuku.Shizuku
 import java.io.BufferedReader
 import java.io.File
 import java.io.IOException
-import java.io.InputStream
 import java.io.InputStreamReader
-import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -82,6 +79,7 @@ class ClipboardListener {
         private set
     var currentContentType: ClipboardContentType = ClipboardContentType.Text
         private set
+    @Volatile
     var updateTimestamp: Long = 0
         private set
 
@@ -419,21 +417,24 @@ class ClipboardListener {
 
             val contentType = detectContentType(clip)
 
-            if (uri != null && isImageClip(clip, uri)) {
-                val generation = beginFileClip(uri, contentType)
+            val imageType = uri?.takeIf { it.scheme == ContentResolver.SCHEME_CONTENT }
+                ?.let { resolveMimeType(clip, it) }
+            if (uri != null && imageType?.startsWith("image/") == true) {
+                val type = if (contentType == ClipboardContentType.Password) contentType else ClipboardContentType.File
+                val generation = beginFileClip(uri, type)
                 cacheClipboardFile(
                     uri = uri,
-                    mimeType = resolveMimeType(clip, uri),
+                    mimeType = imageType,
                     displayName = null,
                     sizeHint = -1,
-                    contentType = contentType,
+                    contentType = type,
                     generation = generation,
                     source = null,
                 )
                 return
             }
 
-            val content = item.coerceToText(context).toString()
+            val content = item.text?.toString() ?: item.htmlText ?: return
             handleTextChanged(content, contentType)
         } catch (t: Throwable) {
             // Probably the clipboard was not accessible or did not contain text.
@@ -514,7 +515,7 @@ class ClipboardListener {
     ) {
         mainHandler.post {
             val sourceKey = uri.toString()
-            if (sourceKey == currentSourceUri) {
+            if (sourceKey == currentSourceUri || uri.scheme != ContentResolver.SCHEME_CONTENT) {
                 source?.close()
                 return@post
             }
@@ -586,56 +587,19 @@ class ClipboardListener {
         source: ParcelFileDescriptor?,
     ) {
         fileCacheExecutor.execute {
-            var target: File? = null
             try {
-                val resolvedMimeType = mimeType
-                    ?.takeIf { it.isNotBlank() }
-                    ?: resolveMimeType(null, uri)
-                    ?: "application/octet-stream"
-
-                val resolvedName = displayName
-                    ?.takeIf { it.isNotBlank() }
-                    ?: queryDisplayName(uri)
-                    ?: defaultFileName(resolvedMimeType)
-
-                val resolvedSize = if (sizeHint >= 0) sizeHint else querySize(uri)
-                if (resolvedSize > MAX_CLIPBOARD_FILE_BYTES) {
-                    throw IOException("Clipboard file is too large: $resolvedSize bytes")
+                val cachedFile = source.use {
+                    if (generation != clipboardGeneration) return@execute
+                    val type = mimeType ?: resolveMimeType(null, uri) ?: "image/png"
+                    val name = ClipboardImageCache.fileName(displayName ?: queryDisplayName(uri), type)
+                    val size = if (source != null || sizeHint >= 0) sizeHint else querySize(uri)
+                    if (size > ClipboardImageCache.MAX_BYTES) throw IOException("Clipboard image is too large")
+                    val input = source?.let { ParcelFileDescriptor.AutoCloseInputStream(it) }
+                        ?: context.contentResolver.openInputStream(uri)
+                        ?: throw IOException("Cannot open clipboard image")
+                    val file = input.use { ClipboardImageCache.store(context, name, it) }
+                    ClipboardFile(file, name, type, file.length())
                 }
-
-                val directory = File(context.cacheDir, CLIPBOARD_CACHE_DIRECTORY)
-                if (!directory.exists() && !directory.mkdirs()) {
-                    throw IOException("Cannot create clipboard cache directory")
-                }
-                pruneClipboardCache(directory)
-
-                target = File(directory, uniqueFileName(directory, normalizeFileName(resolvedName, resolvedMimeType)))
-
-                val input = source?.let { ParcelFileDescriptor.AutoCloseInputStream(it) }
-                    ?: context.contentResolver.openInputStream(uri)
-                    ?: throw IOException("Cannot open clipboard URI $uri")
-
-                val copied = input.use { inputStream ->
-                    target.outputStream().use { outputStream ->
-                        copyWithLimit(inputStream, outputStream)
-                    }
-                }
-
-                if (copied <= 0) {
-                    throw IOException("Clipboard file was empty")
-                }
-
-                if (generation != clipboardGeneration) {
-                    target.delete()
-                    return@execute
-                }
-
-                val cachedFile = ClipboardFile(
-                    file = target,
-                    displayName = resolvedName,
-                    mimeType = resolvedMimeType,
-                    size = copied,
-                )
 
                 mainHandler.post {
                     if (generation != clipboardGeneration) {
@@ -652,8 +616,7 @@ class ClipboardListener {
                         observer.clipboardFileChanged(cachedFile, contentType)
                     }
                 }
-            } catch (t: Throwable) {
-                target?.delete()
+            } catch (t: Exception) {
                 Log.w(TAG, "Could not cache clipboard image", t)
 
                 if (generation == clipboardGeneration) {
@@ -665,11 +628,6 @@ class ClipboardListener {
                 }
             }
         }
-    }
-
-    private fun isImageClip(clip: ClipData, uri: Uri): Boolean {
-        val mimeType = resolveMimeType(clip, uri) ?: return false
-        return mimeType.startsWith("image/")
     }
 
     private fun resolveMimeType(clip: ClipData?, uri: Uri): String? {
@@ -685,7 +643,7 @@ class ClipboardListener {
 
         val description = clip?.description
         if (description != null && description.hasMimeType("image/*")) {
-            return description.getMimeType(0)
+            return description.filterMimeTypes("image/*")?.firstOrNull()
         }
 
         return resolverType
@@ -737,85 +695,9 @@ class ClipboardListener {
         return -1
     }
 
-    private fun copyWithLimit(input: InputStream, output: OutputStream): Long {
-        val buffer = ByteArray(COPY_BUFFER_SIZE)
-        var total = 0L
-
-        while (true) {
-            val read = input.read(buffer)
-            if (read < 0) break
-            total += read
-            if (total > MAX_CLIPBOARD_FILE_BYTES) {
-                throw IOException("Clipboard file exceeds $MAX_CLIPBOARD_FILE_BYTES bytes")
-            }
-            output.write(buffer, 0, read)
-        }
-
-        return total
-    }
-
-    private fun defaultFileName(mimeType: String): String {
-        val extension = MimeTypeMap.getSingleton()
-            .getExtensionFromMimeType(mimeType)
-            ?.takeIf { it.isNotBlank() }
-            ?: "png"
-        return "clipboard_${System.currentTimeMillis()}.$extension"
-    }
-
-    private fun normalizeFileName(name: String, mimeType: String): String {
-        val sanitized = sanitizeFileName(name)
-        if (File(sanitized).extension.isNotBlank()) {
-            return sanitized
-        }
-
-        val extension = MimeTypeMap.getSingleton()
-            .getExtensionFromMimeType(mimeType)
-            ?.takeIf { it.isNotBlank() }
-            ?: "png"
-        return "$sanitized.$extension"
-    }
-
-    private fun sanitizeFileName(name: String): String {
-        val basename = name.substringAfterLast('/').substringAfterLast('\\').trim()
-        val sanitized = basename.replace(Regex("""[\\/:*?"<>|\p{Cntrl}]"""), "_")
-        return sanitized.take(MAX_FILE_NAME_LENGTH).ifBlank { "clipboard_file" }
-    }
-
-    private fun uniqueFileName(directory: File, fileName: String): String {
-        var candidate = fileName
-        val baseName = File(fileName).nameWithoutExtension
-        val extension = File(fileName).extension
-        var suffix = 1
-
-        while (File(directory, candidate).exists()) {
-            candidate = if (extension.isEmpty()) {
-                "$baseName ($suffix)"
-            } else {
-                "$baseName ($suffix).$extension"
-            }
-            suffix++
-        }
-
-        return candidate
-    }
-
-    private fun pruneClipboardCache(directory: File) {
-        val cutoff = System.currentTimeMillis() - CLIPBOARD_CACHE_MAX_AGE_MILLIS
-        directory.listFiles()?.forEach { file ->
-            if (file.isFile && file.lastModified() < cutoff) {
-                file.delete()
-            }
-        }
-    }
-
     companion object {
         private const val TAG = "KDEClipboard"
         private const val SHIZUKU_PERMISSION_REQUEST_CODE = 1001
-        private const val CLIPBOARD_CACHE_DIRECTORY = "clipboard"
-        private const val CLIPBOARD_CACHE_MAX_AGE_MILLIS = 24L * 60 * 60 * 1000
-        private const val MAX_FILE_NAME_LENGTH = 120
-        private const val COPY_BUFFER_SIZE = 256 * 1024
-        private const val MAX_CLIPBOARD_FILE_BYTES = 50L * 1024 * 1024
 
         private var _instance: ClipboardListener? = null
 
@@ -833,36 +715,6 @@ class ClipboardListener {
                 return ClipboardContentType.Password
             }
             return ClipboardContentType.Text
-        }
-
-        /**
-         * True when [value] is a content:// URI for an image.
-         *
-         * Such URIs are only meaningful on the device that created them, so they
-         * must never be synced as clipboard text.
-         */
-        fun isImageContentUri(context: Context, value: String): Boolean {
-            val uri = try {
-                Uri.parse(value)
-            } catch (_: Throwable) {
-                return false
-            }
-
-            if (uri.scheme != ContentResolver.SCHEME_CONTENT) return false
-
-            val mimeType = try {
-                context.contentResolver.getType(uri)
-            } catch (_: Throwable) {
-                null
-            }
-
-            if (mimeType?.startsWith("image/") == true) return true
-
-            val extension = uri.lastPathSegment
-                ?.substringAfterLast('.', "")
-                ?.lowercase(Locale.US)
-                ?: return false
-            return extension in setOf("png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp")
         }
     }
 }

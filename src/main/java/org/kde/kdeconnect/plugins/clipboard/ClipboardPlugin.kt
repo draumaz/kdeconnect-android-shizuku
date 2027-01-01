@@ -27,12 +27,11 @@ import org.kde.kdeconnect.plugins.clipboard.ClipboardListener.ClipboardFile
 import org.kde.kdeconnect.plugins.clipboard.ClipboardListener.ClipboardObserver
 import org.kde.kdeconnect.ui.PluginSettingsFragment
 import org.kde.kdeconnect_tp.R
-import java.io.File
 import java.io.IOException
-import java.io.InputStream
-import java.io.OutputStream
-import java.util.Locale
-import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 @LoadablePlugin
 class ClipboardPlugin : Plugin() {
@@ -51,16 +50,18 @@ class ClipboardPlugin : Plugin() {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val clipboardFileExecutor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "kdeconnect-clipboard-files").apply { isDaemon = true }
-    }
+    // Bound queued payloads so a slow transfer cannot retain arbitrary numbers of sockets.
+    private val clipboardFileExecutor = ThreadPoolExecutor(
+        1, 1, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(2),
+        { runnable -> Thread(runnable, "kdeconnect-clipboard-receive").apply { isDaemon = true } },
+    )
 
     override fun onPacketReceived(np: NetworkPacket): Boolean {
         val content = np.getString("content")
         when (np.type) {
             PACKET_TYPE_CLIPBOARD -> {
                 if (isDeviceLocalUri(content)) {
-                    Log.w(TAG, "Ignoring remote content:// clipboard text; it is only valid on the sending device")
+                    Log.w(TAG, "Ignoring a device-local clipboard URI")
                     return false
                 }
                 ClipboardListener.instance(context).setText(content)
@@ -74,59 +75,36 @@ class ClipboardPlugin : Plugin() {
                 }
                 if ("content" in np) { // change clipboard if content is in NetworkPacket
                     if (isDeviceLocalUri(content)) {
-                        Log.w(TAG, "Ignoring remote content:// clipboard text; it is only valid on the sending device")
+                        Log.w(TAG, "Ignoring a device-local clipboard URI")
                     } else {
                         ClipboardListener.instance(context).setText(content)
                     }
                 }
                 return true
             }
-            PACKET_TYPE_CLIPBOARD_FILE -> {
-                if (!np.hasPayload() || !np.has("filename")) {
-                    Log.w(TAG, "Ignoring clipboard file without a payload or filename")
-                    np.payload?.close()
-                    return false
-                }
-                receiveClipboardFile(np)
-                return true
-            }
+            PACKET_TYPE_CLIPBOARD_FILE -> return receiveClipboardFile(np)
             else -> throw UnsupportedOperationException("Unknown packet type: ${np.type}")
         }
     }
 
+    private fun shouldSkip(type: ClipboardListener.ClipboardContentType) =
+        type == ClipboardListener.ClipboardContentType.Password &&
+            preferences.getBoolean(context.getString(R.string.clipboard_preference_key_skip_sensitive), false)
+
     private val observer: ClipboardObserver = object : ClipboardObserver {
         override fun clipboardChanged(content: String, contentType: ClipboardListener.ClipboardContentType) {
-            if (contentType == ClipboardListener.ClipboardContentType.Password &&
-                preferences.getBoolean(
-                    context.getString(R.string.clipboard_preference_key_skip_sensitive),
-                    false,
-                )
-            ) {
-                return
-            }
-            propagateClipboard(content)
+            if (!shouldSkip(contentType)) propagateClipboard(content)
         }
 
-        override fun clipboardFileChanged(
-            file: ClipboardFile,
-            contentType: ClipboardListener.ClipboardContentType,
-        ) {
-            if (contentType == ClipboardListener.ClipboardContentType.Password &&
-                preferences.getBoolean(
-                    context.getString(R.string.clipboard_preference_key_skip_sensitive),
-                    false,
-                )
-            ) {
-                return
-            }
-            propagateClipboardFile(file)
+        override fun clipboardFileChanged(file: ClipboardFile, contentType: ClipboardListener.ClipboardContentType) {
+            if (!shouldSkip(contentType)) propagateClipboardFile(file)
         }
     }
 
     @VisibleForTesting
     fun propagateClipboard(content: String) {
-        if (ClipboardListener.isImageContentUri(context, content)) {
-            Log.w(TAG, "Refusing to sync local image content:// URI as clipboard text")
+        if (isDeviceLocalUri(content)) {
+            Log.w(TAG, "Skipping device-local clipboard URI")
             return
         }
 
@@ -143,52 +121,35 @@ class ClipboardPlugin : Plugin() {
      * of leaking a device-local content:// URI as clipboard text.
      */
     @VisibleForTesting
-    fun propagateClipboardFile(file: ClipboardFile) {
-        if (!file.file.isFile || file.size <= 0) {
-            Log.w(TAG, "Not syncing missing or empty clipboard file ${file.displayName}")
-            return
+    fun propagateClipboardFile(file: ClipboardFile): Boolean {
+        // Device.supportsPacketType assumes support while capabilities are unknown.
+        if (device.deviceInfo.incomingCapabilities?.contains(PACKET_TYPE_CLIPBOARD_FILE) != true) return false
+        if (!file.file.isFile || file.size !in 1..ClipboardImageCache.MAX_BYTES) return false
+        val input = try {
+            file.file.inputStream()
+        } catch (_: IOException) {
+            // Android may have evicted the cached image since it was copied.
+            return false
         }
-
-        if (!device.supportsPacketType(PACKET_TYPE_CLIPBOARD_FILE)) {
-            Log.i(TAG, "Remote client cannot receive clipboard files; not sending ${file.displayName}")
-            return
-        }
-
         val packet = NetworkPacket(PACKET_TYPE_CLIPBOARD_FILE).apply {
             this["filename"] = file.displayName
-            // Let the peer drop a stale resend (this runs again on every
-            // reconnect) instead of clobbering newer clipboard content.
             this["timestamp"] = ClipboardListener.instance(context).updateTimestamp
-            payload = NetworkPacket.Payload(file.file.inputStream(), file.size)
+            payload = NetworkPacket.Payload(input, file.size)
         }
         device.sendPacket(packet)
+        return true
     }
 
     private fun sendConnectPacket() {
         val listener = ClipboardListener.instance(context)
-        val file = listener.currentFile
-        if (file != null) {
-            if (listener.currentContentType == ClipboardListener.ClipboardContentType.Password &&
-                preferences.getBoolean(
-                    context.getString(R.string.clipboard_preference_key_skip_sensitive),
-                    false,
-                )
-            ) {
-                return
-            }
-            propagateClipboardFile(file)
+        if (shouldSkip(listener.currentContentType)) return
+        listener.currentFile?.let { file ->
+            // A received image must not bounce back on reconnect.
+            if (file.contentUri == null) propagateClipboardFile(file)
             return
         }
-
-        val content = listener.currentContent ?: return // Send clipboard only if it had been initialized
-        if (listener.currentContentType == ClipboardListener.ClipboardContentType.Password &&
-            preferences.getBoolean(
-                context.getString(R.string.clipboard_preference_key_skip_sensitive),
-                false,
-            )
-        ) {
-            return
-        }
+        val content = listener.currentContent ?: return
+        if (isDeviceLocalUri(content)) return
         val np = NetworkPacket(PACKET_TYPE_CLIPBOARD_CONNECT)
         np["timestamp"] = listener.updateTimestamp
         np["content"] = content
@@ -202,7 +163,7 @@ class ClipboardPlugin : Plugin() {
 
     override fun onDestroy() {
         ClipboardListener.instance(context).removeObserver(observer)
-        clipboardFileExecutor.shutdownNow()
+        clipboardFileExecutor.shutdown() // Queued jobs still have to close their payloads.
     }
 
     override val supportedPacketTypes: Array<String> =
@@ -240,14 +201,14 @@ class ClipboardPlugin : Plugin() {
         val file = listener.currentFile
         if (file != null) {
             // Don't check if the content is sensitive, just send it.
-            propagateClipboardFile(file)
+            if (!propagateClipboardFile(file)) return
             Toast.makeText(context, R.string.pref_plugin_clipboard_sent, Toast.LENGTH_SHORT).show()
             return
         }
 
         val currentContent = listener.currentContent
         if (currentContent != null) {
-            if (ClipboardListener.isImageContentUri(context, currentContent)) {
+            if (isDeviceLocalUri(currentContent)) {
                 return
             }
             propagateClipboard(currentContent)
@@ -260,135 +221,60 @@ class ClipboardPlugin : Plugin() {
         val clipboardManager = context.getSystemService<ClipboardManager>()!!
         if (!clipboardManager.hasPrimaryClip()) return
 
-        val item: ClipData.Item = clipboardManager.primaryClip!!.getItemAt(0)
-        val uri = item.uri
-        if (uri != null && ClipboardListener.isImageContentUri(context, uri.toString())) {
-            Log.w(TAG, "Clipboard image is still being prepared; not sending its content:// URI")
-            return
-        }
-
-        val content = item.coerceToText(context).toString()
+        val item: ClipData.Item = clipboardManager.primaryClip?.getItemAt(0) ?: return
+        val content = item.text?.toString() ?: item.htmlText ?: return
+        if (isDeviceLocalUri(content)) return
         // Don't check if the content is sensitive, just send it
         propagateClipboard(content)
         Toast.makeText(context, R.string.pref_plugin_clipboard_sent, Toast.LENGTH_SHORT).show()
     }
 
-    private fun receiveClipboardFile(np: NetworkPacket) {
+    private fun receiveClipboardFile(np: NetworkPacket): Boolean {
+        val payload = np.payload ?: return false
+        val listener = ClipboardListener.instance(context)
+        val localTime = listener.updateTimestamp
         val packetTime = np.getLong("timestamp")
-        val localTime = ClipboardListener.instance(context).updateTimestamp
-        if (packetTime > 0 && packetTime < localTime) {
-            Log.w(TAG, "Ignoring clipboard file with older timestamp: $packetTime vs $localTime")
-            np.payload?.close()
-            return
+        val name = np.getString("filename")
+        val type = FilesHelper.getMimeTypeFromFile(name.lowercase())
+        val input = payload.inputStream
+        if (input == null || !np.hasPayload() || np.payloadSize > ClipboardImageCache.MAX_BYTES ||
+            !type.startsWith("image/") || (packetTime > 0 && packetTime < localTime)
+        ) {
+            payload.close()
+            return false
         }
-
-        if (np.payloadSize > MAX_CLIPBOARD_FILE_BYTES) {
-            Log.w(TAG, "Refusing oversized clipboard file: ${np.payloadSize} bytes")
-            np.payload?.close()
-            return
-        }
-
-        val fileName = sanitizeFileName(np.getString("filename", "clipboard_file"))
-        val mimeType = FilesHelper.getMimeTypeFromFile(fileName)
 
         try {
             clipboardFileExecutor.execute {
-                receiveClipboardFileInBackground(np, fileName, mimeType)
-            }
-        } catch (t: Throwable) {
-            // The executor is shut down (plugin destroyed); do not leak the payload.
-            Log.w(TAG, "Cannot receive clipboard file, plugin is shutting down", t)
-            np.payload?.close()
-        }
-    }
-
-    private fun receiveClipboardFileInBackground(np: NetworkPacket, fileName: String, mimeType: String) {
-        var target: File? = null
-        try {
-            val directory = File(context.cacheDir, CLIPBOARD_CACHE_DIRECTORY)
-            if (!directory.exists() && !directory.mkdirs()) {
-                throw IOException("Cannot create clipboard cache directory")
-            }
-            pruneClipboardCache(directory)
-
-            target = uniqueFile(directory, fileName)
-            val input = np.payload?.inputStream ?: throw IOException("Clipboard payload has no input stream")
-
-            val received = input.use { inputStream ->
-                target.outputStream().use { outputStream ->
-                    copyWithLimit(inputStream, outputStream)
+                payload.use {
+                    if (clipboardFileExecutor.isShutdown) return@execute
+                    val file = try {
+                        val safeName = ClipboardImageCache.fileName(name, type)
+                        ClipboardImageCache.store(context, safeName, input, np.payloadSize)
+                    } catch (e: IOException) {
+                        Log.w(TAG, "Cannot receive clipboard image", e)
+                        return@execute
+                    }
+                    mainHandler.post {
+                        // A newer copy may have arrived while the payload was in flight.
+                        if (clipboardFileExecutor.isShutdown || listener.updateTimestamp != localTime) {
+                            file.delete()
+                        } else {
+                            listener.setFile(file, type)
+                        }
+                    }
                 }
             }
-            if (received <= 0) {
-                throw IOException("Received an empty clipboard file")
-            }
-
-            val receivedFile = target
-            mainHandler.post {
-                ClipboardListener.instance(context).setFile(receivedFile, mimeType)
-            }
-        } catch (t: Throwable) {
-            target?.delete()
-            Log.e(TAG, "Could not receive clipboard file", t)
-        } finally {
-            np.payload?.close()
-        }
-    }
-
-    private fun copyWithLimit(input: InputStream, output: OutputStream): Long {
-        val buffer = ByteArray(COPY_BUFFER_SIZE)
-        var total = 0L
-
-        while (true) {
-            val read = input.read(buffer)
-            if (read < 0) break
-            total += read
-            if (total > MAX_CLIPBOARD_FILE_BYTES) {
-                throw IOException("Clipboard file exceeds $MAX_CLIPBOARD_FILE_BYTES bytes")
-            }
-            output.write(buffer, 0, read)
-        }
-
-        return total
-    }
-
-    private fun sanitizeFileName(name: String): String {
-        val basename = name.substringAfterLast('/').substringAfterLast('\\').trim()
-        val sanitized = basename.replace(Regex("""[\\/:*?"<>|\p{Cntrl}]"""), "_")
-        return sanitized.take(MAX_FILE_NAME_LENGTH).ifBlank { "clipboard_file" }
-    }
-
-    private fun uniqueFile(directory: File, fileName: String): File {
-        var candidate = File(directory, fileName)
-        val baseName = candidate.nameWithoutExtension
-        val extension = candidate.extension
-        var suffix = 1
-
-        while (candidate.exists()) {
-            val name = if (extension.isEmpty()) {
-                "$baseName ($suffix)"
-            } else {
-                "$baseName ($suffix).$extension"
-            }
-            candidate = File(directory, name)
-            suffix++
-        }
-
-        return candidate
-    }
-
-    private fun pruneClipboardCache(directory: File) {
-        val cutoff = System.currentTimeMillis() - CLIPBOARD_CACHE_MAX_AGE_MILLIS
-        directory.listFiles()?.forEach { file ->
-            if (file.isFile && file.lastModified() < cutoff) {
-                file.delete()
-            }
+            return true
+        } catch (_: RejectedExecutionException) {
+            payload.close()
+            return false
         }
     }
 
     private fun isDeviceLocalUri(content: String): Boolean {
-        val normalized = content.trim().lowercase(Locale.US)
-        return normalized.startsWith("content://") || normalized.startsWith("file://")
+        val value = content.trimStart()
+        return value.startsWith("content://", ignoreCase = true) || value.startsWith("file://", ignoreCase = true)
     }
 
     companion object {
@@ -428,12 +314,6 @@ class ClipboardPlugin : Plugin() {
          * }
          */
         const val PACKET_TYPE_CLIPBOARD_CONNECT = "kdeconnect.clipboard.connect"
-
-        private const val CLIPBOARD_CACHE_DIRECTORY = "clipboard"
-        private const val CLIPBOARD_CACHE_MAX_AGE_MILLIS = 24L * 60 * 60 * 1000
-        private const val MAX_FILE_NAME_LENGTH = 120
-        private const val COPY_BUFFER_SIZE = 256 * 1024
-        private const val MAX_CLIPBOARD_FILE_BYTES = 50L * 1024 * 1024
 
         fun canSyncAutomatically(context: Context): Boolean {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {

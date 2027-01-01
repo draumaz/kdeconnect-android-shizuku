@@ -148,18 +148,18 @@ class ClipboardMonitorUserService @JvmOverloads constructor(
             ProcessBuilder("/system/bin/content", "read", "--uri", value)
         } else {
             // The URI is data on stdin, never part of a command.
-            ProcessBuilder("su", ShellClipboardReader.SHELL_UID.toString(), "-c",
+            rootHelper.shellCommand(
                 "IFS= read -r uri && exec /system/bin/content read --uri \"\$uri\"")
         }.redirectError(File("/dev/null")).start()
         if (rootHelper != null) child.outputStream.bufferedWriter().use { it.write("$value\n") }
-        val (readEnd, writeEnd) = ParcelFileDescriptor.createReliablePipe()
+        val (readEnd, writeEnd) = ParcelFileDescriptor.createPipe()
         thread(name = "clipboard-image", isDaemon = true) {
             val output = ParcelFileDescriptor.AutoCloseOutputStream(writeEnd)
             try {
                 child.inputStream.use { it.copyTo(output) }
                 if (child.waitFor() != 0) throw IOException("Image provider failed")
-            } catch (_: Exception) {
-                writeEnd.closeWithError("Cannot read clipboard image")
+            } catch (e: IOException) {
+                Log.w(TAG, "Could not stream clipboard image", e)
             } finally {
                 child.destroy()
                 output.close()

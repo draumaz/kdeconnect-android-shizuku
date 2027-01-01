@@ -1,16 +1,19 @@
 package org.kde.kdeconnect.plugins.clipboard
 
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipDescription
 import android.content.Context
+import android.net.Uri
 import android.os.Looper
+import android.os.PersistableBundle
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.mockk.every
-import io.mockk.just
 import io.mockk.mockk
-import io.mockk.Runs
 import io.mockk.mockkObject
 import io.mockk.spyk
+import io.mockk.unmockkObject
 import io.mockk.verify
 import org.junit.After
 import org.junit.Assert
@@ -22,6 +25,10 @@ import org.kde.kdeconnect.MockSharedPreference
 import org.kde.kdeconnect.NetworkPacket
 import org.kde.kdeconnect_tp.R
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.IOException
 
 @RunWith(AndroidJUnit4::class)
 class ClipboardPluginTest {
@@ -46,6 +53,7 @@ class ClipboardPluginTest {
         }
 
         val realListener = ClipboardListener.instance(context)
+        shadowOf(Looper.getMainLooper()).idle()
         clipboardListener = spyk(realListener)
 
         mockkObject(ClipboardListener.Companion)
@@ -53,7 +61,7 @@ class ClipboardPluginTest {
 
         device = mockk {
             every { deviceId } returns "testDevice"
-            every { supportsPacketType(any()) } returns false
+            every { deviceInfo.incomingCapabilities } returns null
             every { sendPacket(any()) } answers {
                 packet = arg<NetworkPacket>(0)
             }
@@ -66,7 +74,10 @@ class ClipboardPluginTest {
 
     @After
     fun cleanup() {
-        packet = null // Remove old capture packet
+        clipboardPlugin.onDestroy()
+        unmockkObject(ClipboardListener.Companion)
+        packet?.payload?.close()
+        packet = null
         preferences.edit().clear().apply()
     }
 
@@ -133,28 +144,110 @@ class ClipboardPluginTest {
 
     @Test
     fun testReceiveClipboardFile() {
-        every { clipboardListener.setFile(any(), any()) } just Runs
-
+        var received: File? = null
+        every { clipboardListener.setFile(any(), any()) } answers { received = firstArg() }
         val packet = NetworkPacket(ClipboardPlugin.PACKET_TYPE_CLIPBOARD_FILE).apply {
-            set("filename", "clipboard.png")
+            set("filename", "../clipboard.png")
             payload = NetworkPacket.Payload("PNG".toByteArray())
         }
-
         Assert.assertTrue(clipboardPlugin.onPacketReceived(packet))
 
-        // The plugin copies the payload on a background thread and then applies the
-        // file on the main thread, so flush the main looper until the file exists.
-        val receivedFile = java.io.File(context.cacheDir, "clipboard/clipboard.png")
+        // File creation precedes copying and the main-thread callback.
         val looper = shadowOf(Looper.getMainLooper())
-        val deadline = System.currentTimeMillis() + 2000
-        while (!receivedFile.isFile && System.currentTimeMillis() < deadline) {
+        val deadline = System.currentTimeMillis() + 5000
+        while (received == null && System.currentTimeMillis() < deadline) {
             looper.idle()
             Thread.sleep(10)
         }
-        looper.idle()
+        val file = checkNotNull(received)
+        Assert.assertEquals(File(context.cacheDir, "clipboard/clipboard.png"), file)
+        Assert.assertEquals("PNG", file.readText())
+        verify(exactly = 1) { clipboardListener.setFile(file, "image/png") }
+    }
 
-        Assert.assertTrue(receivedFile.isFile)
-        verify { clipboardListener.setFile(any(), any()) }
+    @Test
+    fun rejectInvalidClipboardImagesAndCloseThePayload() {
+        every { clipboardListener.updateTimestamp } returns 100L
+        for ((filename, size, time) in listOf(
+            Triple("image.png", 1L, 99L),
+            Triple("image.png", ClipboardImageCache.MAX_BYTES + 1, 101L),
+            Triple("file.apk", 1L, 101L),
+            Triple("", 1L, 101L),
+            Triple("empty.jpg", 0L, 101L),
+        )) {
+            var closed = false
+            val stream = object : ByteArrayInputStream(byteArrayOf(1)) {
+                override fun close() { closed = true }
+            }
+            val packet = NetworkPacket(ClipboardPlugin.PACKET_TYPE_CLIPBOARD_FILE).apply {
+                set("filename", filename)
+                set("timestamp", time)
+                payload = NetworkPacket.Payload(stream, size)
+            }
+            Assert.assertFalse(clipboardPlugin.onPacketReceived(packet))
+            Assert.assertTrue(closed)
+        }
+        verify(exactly = 0) { clipboardListener.setFile(any(), any()) }
+    }
+
+    @Test
+    fun incompleteImageDoesNotOverwriteEarlierCopyOrLeavePartialFile() {
+        val name = ClipboardImageCache.fileName("../test.png", "image/png")
+        val first = ClipboardImageCache.store(context, name, "first".byteInputStream())
+        Assert.assertThrows(IOException::class.java) {
+            ClipboardImageCache.store(context, name, "partial".byteInputStream(), 42)
+        }
+        Assert.assertEquals("first", first.readText())
+        Assert.assertEquals(listOf(first), first.parentFile!!.listFiles()!!.toList())
+    }
+
+    @Test
+    @Config(sdk = [34], application = Application::class)
+    fun shellReaderPreservesSensitiveImageAndIgnoresFilePaths() {
+        val uri = Uri.parse("content://test.clip/image.png")
+        val clip = ClipData("image", arrayOf("text/plain", "image/png"), ClipData.Item(uri))
+        clip.description.extras = PersistableBundle().apply {
+            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
+        Assert.assertEquals(ShellClip(uri.toString(), true, "image/png"), ShellClipboardReader.snapshot(clip))
+        val local = ClipData("image", arrayOf("image/png"), ClipData.Item(Uri.parse("file:///local.png")))
+        Assert.assertNull(ShellClipboardReader.snapshot(local))
+    }
+
+    @Test
+    fun doNotSendLocalUrisAsTextOrOnReconnect() {
+        val uri = "content://example/123"
+        every { clipboardListener.currentContent } returns uri
+        clipboardPlugin.propagateClipboard(uri)
+        clipboardPlugin.propagateClipboard("file:///local.png")
+        clipboardPlugin.onCreate()
+        verify(exactly = 0) { device.sendPacket(any()) }
+    }
+
+    @Test
+    fun skipClipboardImageForIncompatiblePeerAndSensitiveReconnect() {
+        val file = File(context.cacheDir, "secret.png").apply { writeText("photo") }
+        val image = ClipboardListener.ClipboardFile(file, file.name, "image/png", file.length())
+        Assert.assertFalse(clipboardPlugin.propagateClipboardFile(image))
+        every { device.deviceInfo.incomingCapabilities } returns setOf(ClipboardPlugin.PACKET_TYPE_CLIPBOARD)
+        Assert.assertFalse(clipboardPlugin.propagateClipboardFile(image))
+        every { device.deviceInfo.incomingCapabilities } returns setOf(ClipboardPlugin.PACKET_TYPE_CLIPBOARD_FILE)
+        every { clipboardListener.currentFile } returns image
+        every { clipboardListener.currentContentType } returns ClipboardListener.ClipboardContentType.Password
+        preferences.edit().putBoolean(SKIP_SENSITIVE_PREF_KEY, true).apply()
+        clipboardPlugin.onCreate()
+        verify(exactly = 0) { device.sendPacket(any()) }
+    }
+
+    @Test
+    fun receivedImageDoesNotEchoOnReconnect() {
+        val file = File(context.cacheDir, "received.png").apply { writeText("photo") }
+        val uri = Uri.parse("content://test/received.png")
+        every { clipboardListener.currentFile } returns
+            ClipboardListener.ClipboardFile(file, file.name, "image/png", file.length(), uri)
+        every { device.deviceInfo.incomingCapabilities } returns setOf(ClipboardPlugin.PACKET_TYPE_CLIPBOARD_FILE)
+        clipboardPlugin.onCreate()
+        verify(exactly = 0) { device.sendPacket(any()) }
     }
 
     @Test(expected = UnsupportedOperationException::class)
@@ -223,10 +316,10 @@ class ClipboardPluginTest {
 
     @Test
     fun testPropagateClipboardFileUsesFilePacket() {
-        val file = java.io.File(context.cacheDir, "clipboard.png").apply {
+        val file = File(context.cacheDir, "clipboard.png").apply {
             writeBytes(byteArrayOf(1, 2, 3, 4))
         }
-        every { device.supportsPacketType(ClipboardPlugin.PACKET_TYPE_CLIPBOARD_FILE) } returns true
+        every { device.deviceInfo.incomingCapabilities } returns setOf(ClipboardPlugin.PACKET_TYPE_CLIPBOARD_FILE)
 
         clipboardPlugin.propagateClipboardFile(
             ClipboardListener.ClipboardFile(file, "clipboard.png", "image/png", file.length()),
