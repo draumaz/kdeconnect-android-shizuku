@@ -1,5 +1,7 @@
 # KDE Connect Android with Shizuku clipboard sync
 
+[简体中文](README.zh-CN.md)
+
 This unofficial fork is based on KDE Connect Android 1.37.0, including upstream
 master commit `4de397e2`, and builds on Shoukaku39's earlier Shizuku clipboard work.
 
@@ -12,14 +14,21 @@ master commit `4de397e2`, and builds on Shoukaku39's earlier Shizuku clipboard w
   Shizuku dependencies, provider, permission handling, and startup initialization.
 - Integration with upstream's Kotlin clipboard listener, including propagation of
   Android's sensitive-clipboard flag so the existing privacy preference still applies.
-- Image clipboard sync. Copying an image (for example a screenshot or a picture in
-  Chrome) sends the image bytes with the `kdeconnect.clipboard.file` packet, the
-  same protocol used by KDE Connect for the desktop. Received images are stored in
-  the app cache and placed on the Android clipboard as a `content://` URI, so
-  pasting works in any app. Device-local `content://` URIs are never synced as
-  clipboard text, which also removes the clipboard echo loop where a desktop
-  client sent the URI back to the phone. The remote client must advertise the
-  `kdeconnect.clipboard.file` capability; otherwise images are skipped.
+- Image clipboard sync with peers that advertise `kdeconnect.clipboard.file`.
+  Images up to 50 MiB are copied into the app cache. Received images can be
+  pasted into apps that accept image URIs. Local file and content URIs are
+  filtered from clipboard text. The sensitive-clipboard preference also
+  applies to automatic image transfers.
+- When Shizuku runs as root, a helper reads the clipboard as Android's shell
+  user (UID 2000). This avoids a root caller mismatch on Android 17. The
+  device must support launching a shell process with `su 2000` in this mode.
+
+## Enable clipboard sync
+
+Start Shizuku, open **KDE Connect (Shizuku)** and respond to Android's startup
+prompts. Grant Shizuku access when asked. To retry, open **Settings → Request
+Shizuku permission**. If Shizuku has blocked prompts, allow the app in its
+authorized apps list. Enable the clipboard plugin on both paired devices.
 
 The normal KDE Connect features are retained. The existing READ_LOGS clipboard
 path remains available as a fallback when Shizuku is unavailable or unauthorized;
@@ -54,7 +63,7 @@ Earlier builds are also available on [Codeberg](https://codeberg.org/steadying/k
 
 ## Build
 
-With a compatible JDK and Android SDK 37 installed, run:
+With JDK 21 and Android SDK 37 installed, run:
 
 ```sh
 ./gradlew --no-daemon --console=plain assembleDebug assembleRelease lintDebug testDebugUnitTest
@@ -66,7 +75,20 @@ key for each release to allow in-place updates.
 The debug APK is generated at `build/outputs/apk/debug/kdeconnect-android-debug.apk`.
 It uses `org.kde.kdeconnect_tp.shizuku.debug` and the repository's existing debug signing key.
 
+## GitHub Actions
+
+The Android build workflow runs tests and uploads reports and an APK. Pull
+requests and the `community-patches` branch build unsigned releases. To sign
+trusted builds of `silent-edition` and version tags, configure the repository
+secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD`.
+Without a keystore, the APK stays unsigned. Pushing a `v*` tag with signing
+configured prepares a draft release for review.
+
 ## Credits
 
 - KDE for upstream KDE Connect.
 - Shoukaku39 for the original Shizuku-enabled fork.
+- Genxster1998 for image clipboard sync and build automation.
+- Vee Dev (fantasy467) for the root-mode fix, CI and Chinese documentation.
+
+See [community patches](community_patches.md) for the source commits and integration decisions.
