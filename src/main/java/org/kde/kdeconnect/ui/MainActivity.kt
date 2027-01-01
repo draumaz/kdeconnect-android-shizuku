@@ -40,6 +40,7 @@ import org.kde.kdeconnect.Device
 import org.kde.kdeconnect.KdeConnect
 import org.kde.kdeconnect.extensions.setOnApplyWindowInsetsListenerCompat
 import org.kde.kdeconnect.helpers.DeviceHelper
+import org.kde.kdeconnect.plugins.clipboard.ClipboardListener
 import org.kde.kdeconnect.ui.about.AboutFragment
 import org.kde.kdeconnect_tp.R
 import org.kde.kdeconnect_tp.databinding.ActivityMainBinding
@@ -313,6 +314,12 @@ class MainActivity : AppCompatActivity(), OnSharedPreferenceChangeListener {
             mCurrentMenuEntry = deviceIdToMenuEntryId(mCurrentDevice)
         }
         mNavigationView.setCheckedItem(mCurrentMenuEntry)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // Wait for the startup permission dialogs to finish before opening Shizuku.
+        ClipboardListener.instance(this).onMainWindowFocusChanged(hasFocus)
     }
 
     override fun onStart() {

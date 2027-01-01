@@ -58,8 +58,8 @@ class ClipboardListener {
     @Volatile
     private var shizukuBinderReceived = false
 
-    @Volatile
-    private var shizukuPermissionRequestInFlight = false
+    private var mainWindowFocused = false
+    private var shizukuPermissionRequested = false
 
     @Volatile
     private var shizukuService: IClipboardMonitorService? = null
@@ -135,6 +135,19 @@ class ClipboardListener {
             cm.addPrimaryClipChangedListener { this.onClipboardChanged() }
         }
         try {
+            Shizuku.addRequestPermissionResultListener { requestCode, grantResult ->
+                if (requestCode == SHIZUKU_PERMISSION_REQUEST_CODE && grantResult == PackageManager.PERMISSION_GRANTED) {
+                    startShizukuClipboardMonitor()
+                    stopReadLogsListener()
+                }
+            }
+            Shizuku.addBinderDeadListener {
+                shizukuBinderReceived = false
+                shizukuPermissionRequested = false
+                shizukuBindingInFlight = false
+                shizukuService = null
+                ensureClipboardMonitor()
+            }
             Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
             Log.d(TAG, "Registered Shizuku binder listener")
         } catch (t: Throwable) {
@@ -174,6 +187,11 @@ class ClipboardListener {
         }
     }
 
+    fun onMainWindowFocusChanged(hasFocus: Boolean) {
+        mainWindowFocused = hasFocus
+        if (hasFocus) ensureClipboardMonitor()
+    }
+
     private fun ensureClipboardMonitor() {
         val hasReadLogs = hasReadLogsPermission()
         val binderReceived = shizukuBinderReceived
@@ -200,44 +218,17 @@ class ClipboardListener {
             return
         }
 
-        if (shizukuAvailable) {
-            requestShizukuPermission()
-        } else {
-            Log.d(TAG, "Shizuku binder unavailable")
-        }
-    }
+        // The binder may arrive before the activity, or while it is already focused.
+        // Keep the flag set on denial so regaining focus cannot reopen the dialog.
+        if (!shizukuAvailable || !mainWindowFocused || shizukuPermissionRequested) return
 
-    private fun requestShizukuPermission() {
-        if (shizukuPermissionRequestInFlight) {
-            Log.d(TAG, "Shizuku permission request already in flight")
-            return
-        }
-
-        shizukuPermissionRequestInFlight = true
-        Log.d(TAG, "Requesting Shizuku permission")
-
-        val listener = object : Shizuku.OnRequestPermissionResultListener {
-            override fun onRequestPermissionResult(requestCode: Int, grantResult: Int) {
-                if (requestCode != SHIZUKU_PERMISSION_REQUEST_CODE) return
-
-                Shizuku.removeRequestPermissionResultListener(this)
-                shizukuPermissionRequestInFlight = false
-
-                Log.d(TAG, "Shizuku permission result: $grantResult")
-
-                if (grantResult == PackageManager.PERMISSION_GRANTED) {
-                    startShizukuClipboardMonitor()
-                    stopReadLogsListener()
-                }
-            }
-        }
-
-        Shizuku.addRequestPermissionResultListener(listener)
         try {
+            if (Shizuku.shouldShowRequestPermissionRationale()) return
+            shizukuPermissionRequested = true
+            Log.d(TAG, "Requesting Shizuku permission")
             Shizuku.requestPermission(SHIZUKU_PERMISSION_REQUEST_CODE)
-        } catch (t: Throwable) {
-            Shizuku.removeRequestPermissionResultListener(listener)
-            shizukuPermissionRequestInFlight = false
+        } catch (t: RuntimeException) {
+            shizukuPermissionRequested = false
             Log.w(TAG, "Shizuku.requestPermission failed", t)
         }
     }
