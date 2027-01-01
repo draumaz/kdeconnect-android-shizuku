@@ -21,6 +21,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.util.Log
 import android.webkit.MimeTypeMap
@@ -322,10 +323,14 @@ class ClipboardListener {
                     arrayOf("logcat", "-T", clipboardLogcatSince(), clipboardLogcatFilter(), "*:S")
                 )
                 readLogsProcess = localProcess
+                var nextTrigger = 0L
 
                 BufferedReader(InputStreamReader(localProcess.inputStream)).useLines { lines ->
                     lines.forEach { line ->
-                        if (line.contains(BuildConfig.APPLICATION_ID)) {
+                        if (line.contains(BuildConfig.APPLICATION_ID) && line.contains("Denying clipboard access")) {
+                            val now = SystemClock.elapsedRealtime()
+                            if (now < nextTrigger) return@forEach
+                            nextTrigger = now + 500
                             Log.d(TAG, "READ_LOGS fallback observed denial; launching floating activity")
                             mainHandler.post {
                                 try {
@@ -378,9 +383,9 @@ class ClipboardListener {
             ComponentName(context, ClipboardMonitorUserService::class.java)
         )
             .daemon(false)
-            .tag("clipboard_monitor_v5")
-            .processNameSuffix("clipboard_monitor_v5")
-            .version(5)
+            .tag("clipboard_monitor_v8")
+            .processNameSuffix("clipboard_monitor_v8")
+            .version(8)
             .debuggable(BuildConfig.DEBUG)
     }
 
