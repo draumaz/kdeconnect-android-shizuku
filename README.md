@@ -30,10 +30,12 @@ update that release in place.
 
 ## Downloads
 
-Version 1.35.14 introduced the release signing key also used by 1.36.0. Android requires uninstalling
-an earlier release signed with the old key before installing this APK. Uninstalling
-clears the app's local settings and pairings; pair your devices again after reinstalling.
-Future releases using the new key can update 1.35.14 normally.
+Starting with 1.37.0 this fork uses its own application ID,
+`org.kde.kdeconnect_tp.shizuku`, so Google Play won't offer official KDE Connect
+updates for it. It installs alongside the official app or older fork releases.
+Pair devices again and grant permissions to the new installation.
+
+### Earlier releases
 
 [Download the signed 1.36.0 APK from GitHub](https://github.com/Batestinha/kdeconnect-android-shizuku/releases/tag/v1.36.0-shizuku-clipboard).
 Checksums and build information are included with the release.
@@ -48,12 +50,11 @@ With a compatible JDK and Android SDK 37 installed, run:
 ./gradlew --no-daemon --console=plain assembleDebug assembleRelease lintDebug testDebugUnitTest
 ```
 
-The release APK is generated under `build/outputs/apk/release/` and uses
-`org.kde.kdeconnect_tp`. Sign it with the release key introduced for 1.35.14 to keep future updates
-compatible with this release.
+Sign the release APK under `build/outputs/apk/release/` with the same private
+key for each release to allow in-place updates.
 
 The debug APK is generated at `build/outputs/apk/debug/kdeconnect-android-debug.apk`.
-It uses `org.kde.kdeconnect_tp.debug` and the repository's existing debug signing key.
+It uses `org.kde.kdeconnect_tp.shizuku.debug` and the repository's existing debug signing key.
 
 ## Credits
 

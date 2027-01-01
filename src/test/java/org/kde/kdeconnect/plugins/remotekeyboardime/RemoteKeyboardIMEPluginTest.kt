@@ -21,6 +21,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.kde.kdeconnect.Device
 import org.kde.kdeconnect.NetworkPacket
+import org.kde.kdeconnect_tp.BuildConfig
 import org.kde.kdeconnect.plugins.remotekeyboard.RemoteKeyboardPlugin as AccessibilityRemoteKeyboardPlugin
 
 @RunWith(AndroidJUnit4::class)
@@ -57,7 +58,7 @@ class RemoteKeyboardIMEPluginTest {
 
         every { context.getString(any()) } returns "test_key"
         every { context.getSharedPreferences(any(), any()) } returns sharedPreferences
-        every { context.packageName } returns "org.kde.kdeconnect_tp"
+        every { context.packageName } returns BuildConfig.APPLICATION_ID
 
         remoteKeyboardPlugin = RemoteKeyboardIMEPlugin().apply {
             setContext(context, device)
