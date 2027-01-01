@@ -17,10 +17,12 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.DeadObjectException
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.RemoteException
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.util.Log
@@ -29,6 +31,7 @@ import androidx.core.content.FileProvider
 import androidx.core.content.getSystemService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import org.kde.kdeconnect_tp.BuildConfig
 import rikka.shizuku.Shizuku
 import java.io.BufferedReader
@@ -39,6 +42,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import kotlin.concurrent.thread
 
 class ClipboardListener {
     enum class ShizukuPermissionResult {
@@ -201,7 +205,7 @@ class ClipboardListener {
                 shizukuBinderReceived = false
                 shizukuPermissionRequested = false
                 shizukuBindingInFlight = false
-                monitorService.value = null
+                destroyDisconnectedMonitor()
                 ensureClipboardMonitor()
             }
             Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
@@ -211,6 +215,21 @@ class ClipboardListener {
         }
 
         ensureClipboardMonitor()
+    }
+
+    private fun destroyDisconnectedMonitor() {
+        // The user service runs in its own process and can keep reading after the
+        // Shizuku server dies. Drop it from Settings before stopping that exact instance.
+        val service = monitorService.getAndUpdate { null } ?: return
+        thread(name = "clipboard-monitor-shutdown", isDaemon = true) {
+            try {
+                service.destroy()
+            } catch (_: DeadObjectException) {
+                // destroy() exits the remote process before it can return a reply.
+            } catch (e: RemoteException) {
+                Log.w(TAG, "Could not stop the disconnected clipboard monitor", e)
+            }
+        }
     }
 
     fun registerObserver(observer: ClipboardObserver) {
