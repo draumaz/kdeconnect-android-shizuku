@@ -7,11 +7,13 @@ package org.kde.kdeconnect
 
 import android.app.NotificationManager
 import android.content.Context
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.core.content.getSystemService
 import androidx.preference.PreferenceManager
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
 import io.mockk.verify
@@ -26,7 +28,14 @@ import org.kde.kdeconnect.helpers.DeviceHelper
 import org.kde.kdeconnect.helpers.TrustedDevices
 import org.kde.kdeconnect.helpers.security.RsaHelper
 import org.kde.kdeconnect.helpers.security.SslHelper
+import org.kde.kdeconnect.plugins.Plugin
+import org.kde.kdeconnect.plugins.PluginFactory
+import org.kde.kdeconnect.plugins.clipboard.ClipboardPlugin
 import java.security.cert.CertificateException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 class DeviceTest {
     private val context: Context = mockk()
@@ -194,6 +203,47 @@ class DeviceTest {
             listOf("receiver registered", "plugins loaded"),
             events
         )
+    }
+
+    @Test
+    fun clipboardPacketArrivingDuringPluginLoadIsDeliveredAfterCreation() {
+        mockkStatic(SystemClock::class)
+        every { SystemClock.elapsedRealtime() } returns 0L
+        mockkObject(PluginFactory)
+        val key = "ClipboardPlugin"
+        val packet = NetworkPacket(ClipboardPlugin.PACKET_TYPE_CLIPBOARD_FILE)
+        every { PluginFactory.availablePlugins } returns setOf(key)
+        every { PluginFactory.getPluginInfo(key) } returns mockk {
+            every { isEnabledByDefault } returns true
+            every { supportedPacketTypes } returns setOf(packet.type)
+        }
+        val device = Device(context, "testDevice")
+        val link = mockk<LanLink>(relaxed = true)
+        every { link.deviceInfo } returns device.deviceInfo
+        val plugin = mockk<Plugin>(relaxed = true)
+        every { PluginFactory.instantiatePluginForDevice(context, key, device) } returns plugin
+        every { plugin.isCompatible } returns true
+        every { plugin.checkRequiredPermissions() } returns true
+        val creating = CountDownLatch(1)
+        val ready = CountDownLatch(1)
+        every { plugin.create() } answers {
+            creating.countDown()
+            Assert.assertTrue(ready.await(10, TimeUnit.SECONDS))
+        }
+        val workers = Executors.newFixedThreadPool(2)
+        try {
+            val load = workers.submit { device.addLink(link) }
+            Assert.assertTrue(creating.await(10, TimeUnit.SECONDS))
+            val receive = workers.submit { device.onPacketReceived(packet) }
+            Assert.assertThrows(TimeoutException::class.java) { receive.get(250, TimeUnit.MILLISECONDS) }
+            ready.countDown()
+            load.get(10, TimeUnit.SECONDS)
+            receive.get(10, TimeUnit.SECONDS)
+            verify(exactly = 1) { plugin.onPacketReceived(packet) }
+        } finally {
+            ready.countDown()
+            workers.shutdownNow()
+        }
     }
 
     @Test

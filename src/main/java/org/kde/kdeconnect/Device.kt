@@ -462,7 +462,10 @@ class Device : PacketReceiver {
     }
 
     private fun notifyPluginPacketReceived(np: NetworkPacket) {
-        val targetPlugins = pluginsByIncomingInterface[np.type] ?: emptyList()
+        // The peer can send its clipboard while we are still creating plugins.
+        // Wait for reloadPluginsFromSettings() to publish the new routing table,
+        // then release the lock before invoking any plugin.
+        val targetPlugins = synchronized(this) { pluginsByIncomingInterface[np.type] }.orEmpty()
         if (targetPlugins.isEmpty()) {
             Log.w("Device", "Ignoring packet with type ${np.type} because no plugin can handle it")
 
